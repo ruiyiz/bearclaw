@@ -38,6 +38,7 @@ export function WorkflowDetail({ slug }: { slug: string }) {
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [toggleBusy, setToggleBusy] = useState(false);
 
   const load = useCallback(() => {
     api
@@ -120,6 +121,24 @@ export function WorkflowDetail({ slug }: { slug: string }) {
     }
   };
 
+  const toggleEnabled = async () => {
+    if (!summary) return;
+    const enabled = !summary.enabled;
+    setToggleBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.setWorkflowEnabled(slug, enabled);
+      setSummary({ ...summary, enabled });
+      setNotice(`Workflow ${enabled ? 'enabled' : 'disabled'}.`);
+      load();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setToggleBusy(false);
+    }
+  };
+
   if (error && !definition)
     return <p className="text-sm text-[color:var(--danger)]">{error}</p>;
   if (!summary || !definition)
@@ -130,9 +149,21 @@ export function WorkflowDetail({ slug }: { slug: string }) {
       <PageHeader
         crumbs={[{ label: 'Workflows', href: '/workflows' }]}
         title={summary.name}
-        subtitle={`${summary.slug}${summary.enabled ? '' : ' · paused'}`}
+        subtitle={`${summary.slug} · ${summary.enabled ? 'enabled' : 'disabled'}`}
         actions={
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleEnabled}
+              disabled={toggleBusy}
+              className={`rounded-md border px-2.5 py-1.5 text-[12px] hover:brightness-110 disabled:opacity-50 ${
+                summary.enabled
+                  ? 'border-[color:var(--danger-border)] bg-[var(--danger-bg)] text-[color:var(--danger)]'
+                  : 'border-[color:var(--ok-border)] bg-[var(--ok-bg)] text-[color:var(--ok)]'
+              }`}
+            >
+              {summary.enabled ? 'Disable' : 'Enable'}
+            </button>
             <button
               type="button"
               onClick={exportJson}
@@ -143,7 +174,8 @@ export function WorkflowDetail({ slug }: { slug: string }) {
             <button
               type="button"
               onClick={runNow}
-              className="flex items-center gap-1.5 rounded-md bg-[color:var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-[color:var(--on-accent)]"
+              disabled={!summary.enabled}
+              className="flex items-center gap-1.5 rounded-md bg-[color:var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-[color:var(--on-accent)] disabled:opacity-50"
             >
               <svg
                 viewBox="0 0 24 24"

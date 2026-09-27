@@ -84,9 +84,17 @@ export function WorkflowsView() {
   };
 
   const toggle = async (slug: string, enabled: boolean) => {
-    await api.setWorkflowEnabled(slug, enabled);
-    setMenuFor(null);
-    load();
+    setBusy(slug);
+    setError(null);
+    try {
+      await api.setWorkflowEnabled(slug, enabled);
+      load();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(null);
+      setMenuFor(null);
+    }
   };
 
   // Counts are over everything, so a tag never looks empty just because
@@ -308,7 +316,7 @@ export function WorkflowsView() {
       )}
 
       <section className="overflow-hidden rounded-lg border border-[color:var(--border)] bg-[color:var(--card)]">
-        <div className="hidden grid-cols-[minmax(0,1fr)_90px_140px_150px_90px_58px] gap-3 border-b border-[color:var(--border)] px-4 py-2 text-[10.5px] uppercase tracking-wider text-[color:var(--muted)] md:grid">
+        <div className="hidden grid-cols-[minmax(0,1fr)_90px_140px_150px_90px_120px] gap-3 border-b border-[color:var(--border)] px-4 py-2 text-[10.5px] uppercase tracking-wider text-[color:var(--muted)] md:grid">
           <span>Workflow</span>
           <span>Owner</span>
           <span>Trigger</span>
@@ -330,9 +338,9 @@ export function WorkflowsView() {
         {shown.map((w) => (
           <div
             key={w.slug}
-            className="group relative grid grid-cols-1 gap-1 border-b border-[color:var(--border)] px-4 py-2.5 last:border-b-0 hover:bg-[color:var(--bg-2)] md:grid-cols-[minmax(0,1fr)_90px_140px_150px_90px_58px] md:items-center md:gap-3"
+            className="group relative grid grid-cols-1 gap-1 border-b border-[color:var(--border)] px-4 py-2.5 last:border-b-0 hover:bg-[color:var(--bg-2)] md:grid-cols-[minmax(0,1fr)_90px_140px_150px_90px_120px] md:items-center md:gap-3"
           >
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex min-w-0 items-center gap-2.5 pr-28 md:pr-0">
               <span
                 className="h-1.5 w-1.5 shrink-0 rounded-full"
                 style={{
@@ -355,7 +363,7 @@ export function WorkflowsView() {
                 <span className="flex flex-wrap items-center gap-1.5">
                   <span className="truncate font-mono text-[11px] text-[color:var(--muted)]">
                     {w.slug} · {w.nodeCount} node{w.nodeCount === 1 ? '' : 's'}
-                    {w.enabled ? '' : ' · paused'}
+                    {w.enabled ? ' · enabled' : ' · disabled'}
                   </span>
                   {(w.tags ?? []).map((tag) => (
                     <TagChip
@@ -390,12 +398,25 @@ export function WorkflowsView() {
               </span>
             </span>
 
-            <div className="absolute right-3 top-2.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 md:static md:justify-self-end">
+            <div className="absolute right-3 top-2.5 flex items-center gap-1 md:static md:justify-self-end">
+              <button
+                type="button"
+                onClick={() => toggle(w.slug, !w.enabled)}
+                disabled={busy === w.slug}
+                aria-label={`${w.enabled ? 'Disable' : 'Enable'} ${w.name}`}
+                className={`rounded-md border px-2 py-0.5 text-[11px] hover:brightness-110 disabled:opacity-50 ${
+                  w.enabled
+                    ? 'border-[color:var(--danger-border)] bg-[var(--danger-bg)] text-[color:var(--danger)]'
+                    : 'border-[color:var(--ok-border)] bg-[var(--ok-bg)] text-[color:var(--ok)]'
+                }`}
+              >
+                {w.enabled ? 'Disable' : 'Enable'}
+              </button>
               <button
                 type="button"
                 title={`Run ${w.name} now`}
                 onClick={() => run(w.slug)}
-                disabled={busy === w.slug}
+                disabled={busy === w.slug || !w.enabled}
                 className="rounded px-1.5 py-0.5 text-[color:var(--muted)] hover:bg-[color:var(--card)] hover:text-[color:var(--fg)] disabled:opacity-50"
               >
                 ▸
@@ -403,6 +424,7 @@ export function WorkflowsView() {
               <button
                 type="button"
                 title="More"
+                aria-label={`More options for ${w.name}`}
                 onClick={() =>
                   setMenuFor((m) => (m === w.slug ? null : w.slug))
                 }
@@ -421,13 +443,6 @@ export function WorkflowsView() {
                     className="block w-full px-3 py-1.5 text-left text-[12px] hover:bg-[color:var(--bg-2)]"
                   >
                     Tags…
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => toggle(w.slug, !w.enabled)}
-                    className="block w-full px-3 py-1.5 text-left text-[12px] hover:bg-[color:var(--bg-2)]"
-                  >
-                    {w.enabled ? 'Pause workflow' : 'Resume workflow'}
                   </button>
                   <Link
                     href={`/workflows/${encodeURIComponent(w.slug)}?tab=runs`}

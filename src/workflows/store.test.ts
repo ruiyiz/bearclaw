@@ -10,8 +10,13 @@ const { deleteWorkflowDefinition, putWorkflowDefinition } =
 
 const { initDatabase } = await import('../db.js');
 initDatabase(':memory:');
-const { getWorkflowRow, listTriggerRows, listWorkflowRows, upsertTrigger } =
-  await import('./db.js');
+const {
+  getWorkflowRow,
+  listTriggerRows,
+  listWorkflowRows,
+  setWorkflowEnabled,
+  upsertTrigger,
+} = await import('./db.js');
 const { deleteWorkflow, saveWorkflowDefinition, syncWorkflowDefinitions } =
   await import('./store.js');
 
@@ -77,6 +82,21 @@ test('saveWorkflowDefinition validates, stores and indexes', () => {
     () => saveWorkflowDefinition({ ...DEF, nodes: {}, slug: 'empty' } as never),
     /invalid workflow graph/,
   );
+});
+
+test('workflow enabled state survives definition saves and syncs', () => {
+  setWorkflowEnabled('checkin', false);
+  saveWorkflowDefinition({
+    ...DEF,
+    slug: 'checkin',
+    name: 'Check-in updated',
+    nodes: { ping: { type: 'agent', prompt: 'anything to flag?' } },
+  } as never);
+  assert.equal(getWorkflowRow('checkin')?.enabled, false);
+  syncWorkflowDefinitions();
+  assert.equal(getWorkflowRow('checkin')?.enabled, false);
+  setWorkflowEnabled('checkin', true);
+  assert.equal(getWorkflowRow('checkin')?.enabled, true);
 });
 
 test('a definition row that disappears drops out of the index', () => {

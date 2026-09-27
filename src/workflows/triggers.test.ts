@@ -22,6 +22,7 @@ import {
   dispatchEvents,
   findWebhookTrigger,
   nextCronRun,
+  runManually,
   scanDueTriggers,
   setTriggerEnabled,
   syncFileTriggers,
@@ -301,6 +302,16 @@ test('a disabled workflow does not fire', async () => {
   assert.equal(listRuns('off').length, 0);
 });
 
+test('a disabled workflow cannot be run manually without a manual trigger', async () => {
+  register({ slug: 'off-manual' });
+  setWorkflowEnabled('off-manual', false);
+  assert.deepEqual(await runManually('off-manual'), {
+    runId: null,
+    status: 'skipped',
+  });
+  assert.equal(listRuns('off-manual').length, 0);
+});
+
 test('a run records the trigger that fired it', async () => {
   register({ slug: 'attributed' });
   const trigger = createTrigger({
@@ -381,7 +392,7 @@ test('on_missed alerts a stuck run but not one waiting on a person', async () =>
           on_missed: { trigger: 'schedule', expected_within: '1h' },
         },
       },
-      triggers: [{ id: 'schedule', type: 'cron', cron: '0 23 * * *' }],
+      triggers: [{ id: 'schedule', type: 'cron', cron: '0 0 1 1 *' }],
       nodes: { step: node },
     });
 
@@ -415,9 +426,56 @@ test('on_missed alerts a stuck run but not one waiting on a person', async () =>
   await checkMissedRuns();
   assert.equal(fake.sends.length, 1);
   assert.match(fake.sends[0].text, /still running/);
+  await checkMissedRuns();
+  assert.equal(fake.sends.length, 1);
 });
 
-test('on_missed does not replay a stale cron failure after a newer slot', async () => {
+test('on_missed does not alert again after a run has failed', async () => {
+  fake.clock = new Date();
+  fake.shellImpl = () => ({ code: 1, stdout: '', stderr: 'boom' });
+  const definition = register({
+    slug: 'failed-schedule',
+    policies: {
+      alerts: {
+        on_failure: 'owner',
+        on_missed: { trigger: 'schedule', expected_within: '1h' },
+      },
+    },
+    triggers: [{ id: 'schedule', type: 'cron', cron: '0 0 1 1 *' }],
+    nodes: { step: { type: 'shell', cmd: 'exit 1' } },
+  });
+  syncFileTriggers(definition);
+  await fireTrigger(getTriggerRow('failed-schedule:schedule')!);
+  assert.equal(listRuns('failed-schedule')[0].status, 'failed');
+  assert.equal(fake.sends.length, 1);
+
+  fake.clock = new Date(Date.now() + 2 * 3_600_000);
+  await checkMissedRuns();
+  assert.equal(fake.sends.length, 1);
+});
+
+test('on_missed does not repeat an alert recorded on the run', async () => {
+  fake.clock = new Date();
+  const definition = register({
+    slug: 'already-alerted',
+    policies: {
+      alerts: { on_missed: { trigger: 'schedule', expected_within: '1h' } },
+    },
+    triggers: [{ id: 'schedule', type: 'cron', cron: '0 0 1 1 *' }],
+  });
+  syncFileTriggers(definition);
+  await fireTrigger(getTriggerRow('already-alerted:schedule')!);
+  const run = listRuns('already-alerted')[0];
+  const { appendRunEvent, updateRun } = await import('./db.js');
+  updateRun(run.id, { status: 'running' });
+  appendRunEvent(run.id, 'run.missed_alert', null);
+
+  fake.clock = new Date(Date.now() + 2 * 3_600_000);
+  await checkMissedRuns();
+  assert.equal(fake.sends.length, 0);
+});
+
+test('on_missed does not replay a stale active run after a newer slot', async () => {
   fake.clock = new Date();
   const definition = register({
     slug: 'stale',
@@ -429,7 +487,7 @@ test('on_missed does not replay a stale cron failure after a newer slot', async 
   syncFileTriggers(definition);
   await fireTrigger(getTriggerRow('stale:schedule')!);
   const { updateRun } = await import('./db.js');
-  updateRun(listRuns('stale')[0].id, { status: 'failed' });
+  updateRun(listRuns('stale')[0].id, { status: 'running' });
 
   fake.clock = new Date(Date.now() + 3 * 3_600_000);
   await checkMissedRuns();

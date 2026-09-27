@@ -6,6 +6,7 @@ import { getUnprocessedEvents, markEventProcessed } from '../db.js';
 import { logger } from '../logger.js';
 import type { EventRecord } from '../types.js';
 import {
+  appendRunEvent,
   getRun,
   listWorkflowRows,
   deleteFileTriggersExcept,
@@ -13,6 +14,7 @@ import {
   getTriggerRow,
   getWorkflowRow,
   listDueTriggerRows,
+  listRunEvents,
   listTriggerRows,
   listTriggerRowsByType,
   newId,
@@ -361,10 +363,8 @@ export async function dispatchEvents(): Promise<void> {
   }
 }
 
-const alertedRuns = new Set<string>();
-
-// on_missed: a cron slot fired but the run it started has not succeeded within
-// expected_within. Replaces the separate watchdog handler.
+// on_missed: a cron slot fired but its run is still active after
+// expected_within. Completed failures are reported by on_failure.
 export async function checkMissedRuns(): Promise<void> {
   const now = nowDate().getTime();
   for (const workflow of listWorkflowRows()) {
@@ -373,10 +373,13 @@ export async function checkMissedRuns(): Promise<void> {
     const triggerId = `${workflow.slug}:${policy.trigger}`;
     const trigger = getTriggerRow(triggerId) ?? getTriggerRow(policy.trigger);
     if (!trigger?.enabled || !trigger.last_run_id) continue;
-    if (alertedRuns.has(trigger.last_run_id)) continue;
 
     const run = getRun(trigger.last_run_id);
-    if (!run || run.status === 'succeeded') continue;
+    if (!run || (run.status !== 'running' && run.status !== 'queued')) continue;
+    if (
+      listRunEvents(run.id).some((event) => event.kind === 'run.missed_alert')
+    )
+      continue;
     if (trigger.type === 'cron' && trigger.last_fired_at) {
       const config = trigger.config as { cron?: string; timezone?: string };
       try {
@@ -393,10 +396,6 @@ export async function checkMissedRuns(): Promise<void> {
         continue;
       }
     }
-    // A run parked on a human step has plainly happened; its wait carries its
-    // own expiry. on_missed is for slots that never got through.
-    if (run.status === 'waiting') continue;
-
     let windowMs: number;
     try {
       windowMs = parseDuration(policy.expected_within);
@@ -405,12 +404,12 @@ export async function checkMissedRuns(): Promise<void> {
     }
     if (now - new Date(run.started_at).getTime() < windowMs) continue;
 
-    alertedRuns.add(run.id);
     await sendAlert(
       run,
       workflow.definition.policies.alerts?.on_failure ?? 'owner',
       `[${workflow.name}] the ${policy.trigger} run from ${run.started_at} is still ${run.status} after ${policy.expected_within}.`,
     );
+    appendRunEvent(run.id, 'run.missed_alert', null);
   }
 }
 
@@ -428,6 +427,7 @@ export async function runManually(
 ): Promise<StartRunResult> {
   const workflow = getWorkflowRow(slug);
   if (!workflow) throw new TriggerError(`unknown workflow: ${slug}`);
+  if (!workflow.enabled) return { runId: null, status: 'skipped' };
   const manual = listTriggerRows(slug).find((t) => t.type === 'manual');
   if (manual)
     return fireTrigger({ ...manual, args: { ...manual.args, ...inputs } });

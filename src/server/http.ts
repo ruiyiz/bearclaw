@@ -1238,10 +1238,12 @@ function guessContentType(file: string): string {
 
 function workflowSummary(row: ReturnType<typeof listWorkflowRows>[number]) {
   const triggers = listTriggers(row.slug);
-  const next = triggers
-    .filter((t) => t.enabled && t.next_run_at)
-    .map((t) => t.next_run_at!)
-    .sort()[0];
+  const next = row.enabled
+    ? triggers
+        .filter((t) => t.enabled && t.next_run_at)
+        .map((t) => t.next_run_at!)
+        .sort()[0]
+    : null;
   return {
     slug: row.slug,
     name: row.name,
@@ -1436,7 +1438,10 @@ add('POST', /^\/api\/workflows\/[^/]+\/enabled$/, async (req, res, url) => {
   if (!getWorkflowRow(slug))
     return json(res, 404, { error: 'unknown workflow' });
   const body = (await readBody(req)) as { enabled?: boolean };
-  setWorkflowEnabled(slug, body.enabled !== false);
+  if (typeof body.enabled !== 'boolean')
+    return json(res, 400, { error: 'enabled must be a boolean' });
+  setWorkflowEnabled(slug, body.enabled);
+  webBroker.publishWorkflow({ type: 'workflow.changed', slug, ts: Date.now() });
   json(res, 200, { ok: true });
 });
 
