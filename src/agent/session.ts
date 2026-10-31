@@ -12,6 +12,7 @@
 import fs from 'fs';
 import path from 'path';
 import {
+  getSessionInfo,
   query,
   Query,
   SDKMessage,
@@ -313,7 +314,10 @@ export class AgentSession implements StreamingAgentSession {
         sentMediaViaIpc: false,
       };
     }
-    if (!this.query) this.start();
+    if (!this.query) {
+      await this.dropMissingResume();
+      this.start();
+    }
 
     return new Promise<TurnResult>((resolve) => {
       const turn: PendingTurn = {
@@ -351,6 +355,21 @@ export class AgentSession implements StreamingAgentSession {
       };
       this.input.push(sdkMsg);
     });
+  }
+
+  // A stored id can outlive its transcript (pruned, or written by another
+  // backend). Resuming it fails the turn, so start fresh instead.
+  private async dropMissingResume(): Promise<void> {
+    if (!this.sessionId) return;
+    const info = await getSessionInfo(this.sessionId, {
+      dir: this.varDir,
+    }).catch(() => undefined);
+    if (info) return;
+    logger.warn(
+      { group: this.agent.name, sessionId: this.sessionId },
+      'Stored session not found, starting fresh',
+    );
+    this.sessionId = undefined;
   }
 
   async setModel(model: string): Promise<void> {
