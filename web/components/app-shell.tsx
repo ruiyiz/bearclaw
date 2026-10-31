@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { BearclawMark } from '@/components/bearclaw-mark';
 import { CommandPalette } from '@/components/command-palette';
 import { HEADER_ACTIONS_ID, HEADER_LEFT_ID } from '@/components/page-header';
+import { SettingsModal } from '@/components/settings-modal';
 import { api } from '@/lib/api';
 
 interface Item {
@@ -71,6 +72,13 @@ function Icon({ name }: { name: string }) {
         <path d="M3 12h4l2.5-6 4 13 2.5-7H21" />
       </svg>
     );
+  if (name === 'settings')
+    return (
+      <svg {...common}>
+        <circle cx="12" cy="12" r="3" />
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+      </svg>
+    );
   return (
     <svg {...common}>
       <path d="M4 7h16M4 12h16M4 17h16" />
@@ -90,6 +98,7 @@ export function AppShell({
   const [autoOpen, setAutoOpen] = useState(true);
   const [drawer, setDrawer] = useState(false);
   const [palette, setPalette] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
     try {
@@ -205,6 +214,20 @@ export function AppShell({
     </nav>
   );
 
+  const settingsButton = (
+    <button
+      type="button"
+      onClick={() => {
+        setDrawer(false);
+        setSettingsOpen(true);
+      }}
+      className="mx-3 mb-3 flex shrink-0 items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] text-[color:var(--muted)] transition-colors hover:bg-[color:var(--card)] hover:text-[color:var(--fg)]"
+    >
+      <Icon name="settings" />
+      Settings
+    </button>
+  );
+
   return (
     <div className="flex h-full min-h-0">
       <aside className="hidden w-[236px] shrink-0 flex-col border-r border-[color:var(--border)] bg-[color:var(--bg-2)] md:flex">
@@ -216,6 +239,7 @@ export function AppShell({
           bearclaw
         </Link>
         {nav}
+        {settingsButton}
       </aside>
 
       {drawer && (
@@ -240,6 +264,7 @@ export function AppShell({
               </button>
             </div>
             {nav}
+            {settingsButton}
           </aside>
         </>
       )}
@@ -292,6 +317,10 @@ export function AppShell({
       </div>
 
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+      />
     </div>
   );
 }

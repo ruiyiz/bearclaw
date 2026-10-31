@@ -15,7 +15,6 @@ import {
   type BubbleData,
 } from '@/components/chat-bubble';
 import { BearclawMark } from '@/components/bearclaw-mark';
-import { SettingsModal } from '@/components/settings-modal';
 import { useConfirm } from '@/components/confirm-dialog';
 import { loadKeepFocusOnSend } from '@/lib/prefs';
 
@@ -158,7 +157,6 @@ export function ChatView() {
   const [composerMenu, setComposerMenu] = useState<boolean>(false);
   // model/effort reflect the active agent's persisted setting (server source).
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -1265,7 +1263,6 @@ export function ChatView() {
           setMenuFor={setMenuFor}
           drawerOpen={drawerOpen}
           setDrawerOpen={setDrawerOpen}
-          setSettingsOpen={setSettingsOpen}
           renamingId={renamingId}
           setRenamingId={setRenamingId}
           renameDraft={renameDraft}
@@ -1414,10 +1411,6 @@ export function ChatView() {
           })()}
         </section>
       </div>
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-      />
     </>
   );
 }
@@ -1435,7 +1428,6 @@ interface SidebarProps {
   setMenuFor: (v: string | null) => void;
   drawerOpen: boolean;
   setDrawerOpen: (v: boolean) => void;
-  setSettingsOpen: (v: boolean) => void;
   renamingId: string | null;
   setRenamingId: (v: string | null) => void;
   renameDraft: string;
@@ -1587,27 +1579,6 @@ function SidebarPane(p: SidebarProps) {
             </div>
           )}
         </div>
-        <button
-          type="button"
-          onClick={() => p.setSettingsOpen(true)}
-          className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-sm text-[color:var(--muted)] hover:text-[color:var(--fg)] hover:bg-[color:var(--card)] transition-colors"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            width="16"
-            height="16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-          <span>Settings</span>
-        </button>
       </div>
     </aside>
   );
