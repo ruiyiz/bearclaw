@@ -7,10 +7,10 @@ type TierMap = Partial<Record<ModelTier, string>>;
 
 const BUILTIN_TIER_MAPS: Record<AgentBackend, TierMap> = {
   'claude-sdk': {
-    fast: 'haiku',
-    default: 'sonnet',
-    advanced: 'opus',
-    frontier: 'fable',
+    fast: 'claude-haiku-5-5',
+    default: 'claude-sonnet-5-5',
+    advanced: 'claude-opus-5-5',
+    frontier: 'claude-fable-5-1',
   },
   pi: {
     fast: 'pi:openai-codex/gpt-6-luna',

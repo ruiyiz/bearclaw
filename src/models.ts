@@ -52,7 +52,7 @@ const DEFAULT_CATALOG: ModelCatalog = {
       short: 'h',
       id: 'fast',
       label: 'Fast',
-      contextWindow: 200_000,
+      contextWindow: 1_000_000,
     },
   ],
   largeContextPrefixes: [
@@ -63,6 +63,7 @@ const DEFAULT_CATALOG: ModelCatalog = {
     'claude-opus-5',
     'claude-sonnet-5',
     'claude-sonnet-4-6',
+    'claude-haiku-5',
     'claude-mythos',
   ],
 };

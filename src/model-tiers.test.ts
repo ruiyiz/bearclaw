@@ -15,7 +15,7 @@ test('maps portable tiers to the active provider', () => {
     resolveModelTier('frontier', 'pi'),
     'pi:openai-codex/gpt-6-astra',
   );
-  assert.equal(resolveModelTier('advanced', 'claude-sdk'), 'opus');
+  assert.equal(resolveModelTier('advanced', 'claude-sdk'), 'claude-opus-5-5');
 });
 
 test('migrates known legacy model aliases to portable tiers', () => {
