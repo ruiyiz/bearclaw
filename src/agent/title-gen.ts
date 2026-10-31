@@ -1,7 +1,7 @@
 /**
  * LLM-driven web session title generation. Fires after turn 1, 5, 20 of a web
  * session (see runAgent in src/index.ts). Pulls a slice of the conversation,
- * asks Haiku 4.5 for a 4-6 word title, and writes it via
+ * asks Haiku 5.5 for a 4-6 word title, and writes it via
  * setWebSessionTitleAuto — which silently no-ops if the user has manually
  * renamed the session in the meantime.
  */
@@ -11,7 +11,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { getDb, setWebSessionTitleAuto, type StoredMessage } from '../db.js';
 import { logger } from '../logger.js';
 
-const MODEL = 'claude-haiku-4-5';
+const MODEL = 'claude-haiku-5-5';
 const CONTEXT_BUDGET_BYTES = 4096;
 const TAIL_MESSAGES = 4;
 const MAX_TITLE_CHARS = 80;
