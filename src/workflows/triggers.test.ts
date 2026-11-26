@@ -231,6 +231,39 @@ test('an at trigger fires once and disables itself', async () => {
   assert.equal(listRuns('oneshot').length, 1);
 });
 
+test('an at trigger with a UTC offset fires at that instant, not early', async () => {
+  register({ slug: 'offset' });
+  const trigger = createTrigger({
+    slug: 'offset',
+    type: 'at',
+    config: { at: '2026-09-02T08:30:00-05:00' },
+  });
+  assert.equal(
+    getTriggerRow(trigger.id)!.next_run_at,
+    '2026-09-02T13:30:00.000Z',
+  );
+
+  fake.clock = new Date('2026-09-02T08:31:00.000Z');
+  await scanDueTriggers();
+  assert.equal(listRuns('offset').length, 0);
+
+  fake.clock = new Date('2026-09-02T13:31:00.000Z');
+  await scanDueTriggers();
+  assert.equal(listRuns('offset').length, 1);
+});
+
+test('a declared at trigger with a UTC offset is stored as UTC', () => {
+  const def = register({
+    slug: 'declared-offset',
+    triggers: [{ id: 'once', type: 'at', at: '2026-09-02T08:30:00+02:00' }],
+  });
+  syncFileTriggers(def);
+  assert.equal(
+    getTriggerRow('declared-offset:once')!.next_run_at,
+    '2026-09-02T06:30:00.000Z',
+  );
+});
+
 test('event triggers match on filter and map the payload into inputs', async () => {
   register({
     slug: 'listener',

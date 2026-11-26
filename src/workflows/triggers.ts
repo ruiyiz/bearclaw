@@ -130,7 +130,15 @@ function nextRunFor(
       return existing.next_run_at;
     return nextCronRun(expr, nowDate(), String(config.timezone ?? TIMEZONE));
   }
-  if (type === 'at') return (config.at as string) ?? null;
+  if (type === 'at') {
+    if (!config.at) return null;
+    // next_run_at is compared as text against toISOString() in the due scan,
+    // so store the canonical UTC form; an offset like -05:00 would sort wrong.
+    const at = new Date(String(config.at));
+    if (Number.isNaN(at.getTime()))
+      throw new TriggerError(`invalid at: ${config.at}`);
+    return at.toISOString();
+  }
   return null;
 }
 
@@ -346,8 +354,7 @@ export async function dispatchEvents(): Promise<void> {
     for (const trigger of triggers) {
       if (trigger.config.event !== event.type) continue;
       const filter = trigger.config.filter as
-        | Record<string, unknown>
-        | undefined;
+        Record<string, unknown> | undefined;
       if (filter && Object.entries(filter).some(([k, v]) => payload[k] !== v))
         continue;
       try {
