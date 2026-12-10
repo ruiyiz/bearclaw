@@ -6,9 +6,11 @@ import { URL } from 'node:url';
 import { listSessions } from '@anthropic-ai/claude-agent-sdk';
 
 import {
+  ASSISTANT_NAME,
   BEARCLAW_HOME,
   CACHE_DIR,
   DATA_DIR,
+  DISPLAY_NAME,
   EMAIL_DEFAULT_INTERVAL,
   MAIN_AGENT_FOLDER,
   VAR_DIR,
@@ -62,6 +64,7 @@ import {
 } from './setup.js';
 import {
   deleteSetting,
+  getSetting,
   isOnboarded,
   isSecretKey,
   listSettings,
@@ -77,6 +80,7 @@ import {
   clearWebSessionTitleManualFlag,
   createWebSession,
   deleteWebSession,
+  getAllChats,
   getMessagesByJid,
   getWebSession,
   listWebSessions,
@@ -87,6 +91,16 @@ import { generateAndPersistTitle } from '../agent/title-gen.js';
 import { randomUUID } from 'node:crypto';
 import { transcribeAudio } from '../media/transcribe.js';
 import type { WebChannel } from '../channels/web.js';
+import {
+  AGENT_CHANNEL_ROUTE_PREFIX,
+  AGENT_CHANNEL_SENDER,
+  AGENT_CHANNEL_TOKEN_KEY,
+  agentChannelJid,
+  isAgentChannelJid,
+  isValidId,
+  verifyAgentChannelToken,
+  type AgentChannel,
+} from '../channels/agent-channel.js';
 import {
   addSkillSource,
   agentFolderExists,
@@ -126,6 +140,8 @@ import type { RegisteredAgent } from '../types.js';
 
 export interface HttpServerOpts {
   webChannel: WebChannel;
+  // Null when no agent-channel token is configured; its routes then refuse.
+  agentChannel: AgentChannel | null;
   registeredAgents: () => Record<string, RegisteredAgent>;
   registerWebAgent: (folder: string) => void;
   // Re-read the registry from the config database, for routes that change the
@@ -540,13 +556,14 @@ add('POST', /^\/api\/admin\/agents\/wire$/, async (req, res, _url, opts) => {
     (a) => a.folder === folder,
   );
   const name = (body.name || '').trim() || sibling?.name || folder;
-  // Web threads route by folder, never by trigger — force it empty regardless
-  // of what the caller sent.
-  const trigger = jid.startsWith('web:')
-    ? ''
-    : typeof body.trigger === 'string'
-      ? body.trigger
-      : (sibling?.trigger ?? '');
+  // Web and agent-channel threads route by folder, never by trigger — force
+  // it empty regardless of what the caller sent.
+  const trigger =
+    jid.startsWith('web:') || isAgentChannelJid(jid)
+      ? ''
+      : typeof body.trigger === 'string'
+        ? body.trigger
+        : (sibling?.trigger ?? '');
   const agent: RegisteredAgent = {
     name,
     folder,
@@ -1648,6 +1665,235 @@ add('POST', /^\/api\/hooks\/[^/]+$/, async (req, res, url) => {
   }
 });
 
+// ─── Agent channel ─────────────────────────────────────────────────────────
+// Another AI agent converses with a bound folder. Public to the cookie gate,
+// authenticated here by the channel's own bearer token, which opens nothing
+// but these routes. A folder is reachable only once its channels map binds
+// the bare channel name.
+
+const AGENT_ROUTE = AGENT_CHANNEL_ROUTE_PREFIX.replace(/[/]/g, '\\/');
+const AGENT_TEXT_MAX_BYTES = 256 * 1024;
+const AGENT_WAIT_MAX_SEC = 600;
+
+function agentChannelGate(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  opts: HttpServerOpts,
+): AgentChannel | null {
+  const storedHash = getSetting(AGENT_CHANNEL_TOKEN_KEY);
+  if (!opts.agentChannel || !storedHash) {
+    json(res, 503, { error: 'channel not configured' });
+    return null;
+  }
+  if (!verifyAgentChannelToken(req.headers.authorization, storedHash)) {
+    json(res, 401, { error: 'unauthorized' });
+    return null;
+  }
+  return opts.agentChannel;
+}
+
+function agentThreadJid(
+  res: http.ServerResponse,
+  opts: HttpServerOpts,
+  folder: unknown,
+  threadId: unknown,
+): string | null {
+  if (!isValidId(folder) || !isValidId(threadId)) {
+    json(res, 400, { error: 'invalid folder or threadId' });
+    return null;
+  }
+  if (!opts.registeredAgents()[agentChannelJid(folder)]) {
+    json(res, 404, { error: 'folder not bound to this channel' });
+    return null;
+  }
+  return agentChannelJid(folder, threadId);
+}
+
+function isOwnEcho(text: string): boolean {
+  return [DISPLAY_NAME, ASSISTANT_NAME].some((p) => text.startsWith(`${p}:`));
+}
+
+add(
+  'POST',
+  new RegExp(`^${AGENT_ROUTE}/chat$`),
+  async (req, res, url, opts) => {
+    const channel = agentChannelGate(req, res, opts);
+    if (!channel) return;
+    const key = req.headers['x-idempotency-key'];
+    if (typeof key !== 'string' || !key || key.length > 256)
+      return json(res, 400, { error: 'missing x-idempotency-key' });
+    const raw = await readRawBody(req, AGENT_TEXT_MAX_BYTES);
+    if (!raw) return json(res, 413, { error: 'payload too large' });
+    let body: {
+      folder?: unknown;
+      threadId?: unknown;
+      text?: unknown;
+      wait?: unknown;
+    };
+    try {
+      body = JSON.parse(raw.toString('utf-8'));
+    } catch {
+      return json(res, 400, { error: 'invalid json' });
+    }
+    const jid = agentThreadJid(res, opts, body.folder, body.threadId);
+    if (!jid) return;
+    if (typeof body.text !== 'string' || !body.text.trim())
+      return json(res, 400, { error: 'missing text' });
+    if (isOwnEcho(body.text))
+      return json(res, 422, { error: "text reads as this agent's own output" });
+
+    const result = channel.ingest(jid, body.text, AGENT_CHANNEL_SENDER, key);
+    if (result.status === 'rate_limited') {
+      res.setHeader('retry-after', String(result.retryAfterSec));
+      return json(res, 429, {
+        error: 'thread turn cap reached',
+        retryAfterSec: result.retryAfterSec,
+      });
+    }
+    if (result.status === 'duplicate')
+      return json(res, 200, {
+        ok: true,
+        jid,
+        messageId: result.id,
+        status: 'duplicate',
+      });
+
+    webBroker.publish(jid, {
+      type: 'user',
+      jid,
+      text: body.text,
+      ts: Date.now(),
+    });
+
+    const waitSec = Math.min(
+      Math.max(Number(body.wait ?? url.searchParams.get('wait') ?? 0) || 0, 0),
+      AGENT_WAIT_MAX_SEC,
+    );
+    if (!waitSec)
+      return json(res, 202, {
+        ok: true,
+        jid,
+        messageId: result.id,
+        status: 'accepted',
+      });
+
+    const abort = new AbortController();
+    res.on('close', () => abort.abort());
+    const waited = await channel.waitForReply(
+      jid,
+      result.id,
+      waitSec * 1000,
+      abort.signal,
+    );
+    if (res.writableEnded || res.destroyed) return;
+    if (waited.status === 'reply')
+      return json(res, 200, {
+        ok: true,
+        jid,
+        messageId: result.id,
+        status: 'reply',
+        text: waited.text,
+      });
+    // Timeout or a turn that ended without a reply: the message stands, and
+    // anything later arrives through the messages or stream routes.
+    json(res, 202, {
+      ok: true,
+      jid,
+      messageId: result.id,
+      status: waited.status === 'timeout' ? 'pending' : 'no_reply',
+    });
+  },
+);
+
+add(
+  'GET',
+  new RegExp(`^${AGENT_ROUTE}/chat/messages$`),
+  (req, res, url, opts) => {
+    if (!agentChannelGate(req, res, opts)) return;
+    const jid = agentThreadJid(
+      res,
+      opts,
+      url.searchParams.get('folder'),
+      url.searchParams.get('threadId'),
+    );
+    if (!jid) return;
+    const before = url.searchParams.get('before');
+    const limit = Math.min(
+      Math.max(parseInt(url.searchParams.get('limit') || '200', 10) || 200, 1),
+      1000,
+    );
+    const rows = getMessagesByJid(jid, before, limit);
+    // Newest first, like the web channel's history route.
+    json(res, 200, {
+      messages: rows.map((m) => ({
+        id: m.id,
+        senderName: m.sender_name,
+        content: m.content,
+        timestamp: m.timestamp,
+        fromAgent: m.is_from_me === 1,
+      })),
+    });
+  },
+);
+
+add(
+  'GET',
+  new RegExp(`^${AGENT_ROUTE}/chat/stream$`),
+  (req, res, url, opts) => {
+    if (!agentChannelGate(req, res, opts)) return;
+    const jid = agentThreadJid(
+      res,
+      opts,
+      url.searchParams.get('folder'),
+      url.searchParams.get('threadId'),
+    );
+    if (!jid) return;
+    if (res.socket && typeof res.socket.setNoDelay === 'function') {
+      res.socket.setNoDelay(true);
+    }
+    res.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+    res.write(': connected\n\n');
+    const topic = `out:${jid}`;
+    const handler = (evt: WebOutboundEvent) => {
+      res.write(`data: ${JSON.stringify(evt)}\n\n`);
+    };
+    webBroker.on(topic, handler);
+    const ka = setInterval(() => res.write(': ka\n\n'), 25000);
+    const cleanup = () => {
+      clearInterval(ka);
+      webBroker.off(topic, handler);
+    };
+    res.on('close', cleanup);
+    res.on('error', cleanup);
+  },
+);
+
+add(
+  'GET',
+  new RegExp(`^${AGENT_ROUTE}/chat/threads$`),
+  (req, res, url, opts) => {
+    if (!agentChannelGate(req, res, opts)) return;
+    const folder = url.searchParams.get('folder');
+    if (!isValidId(folder)) return json(res, 400, { error: 'invalid folder' });
+    if (!opts.registeredAgents()[agentChannelJid(folder)])
+      return json(res, 404, { error: 'folder not bound to this channel' });
+    const prefix = `${agentChannelJid(folder)}:`;
+    json(res, 200, {
+      threads: getAllChats()
+        .filter((c) => c.jid.startsWith(prefix))
+        .map((c) => ({
+          threadId: c.jid.slice(prefix.length),
+          lastMessageAt: c.last_message_time,
+        })),
+    });
+  },
+);
+
 // ─── Server bootstrap ───────────────────────────────────────────────────────
 
 // Routes that bypass the cookie-auth gate. Everything else under /api/* must
@@ -1663,6 +1909,8 @@ const PUBLIC_API: Array<RegExp> = [
   // Webhook triggers and approval links carry their own capability token.
   /^\/api\/hooks\/[^/]+$/,
   /^\/r\/[^/]+$/,
+  // The agent channel checks its own bearer token in every handler.
+  new RegExp(`^${AGENT_ROUTE}/chat(/(messages|stream|threads))?$`),
   // Media URLs are issued to authed clients; keep gated. If we ever need an
   // unauthenticated thumb/share endpoint, add a separate path here.
 ];

@@ -5,6 +5,7 @@ import path from 'path';
 
 import { DATA_DIR } from '../config.js';
 import { resolveRegistry } from '../agent-registry.js';
+import { isValidId, parseAgentChannelJid } from '../channels/agent-channel.js';
 import {
   agentExists,
   createAgent,
@@ -74,11 +75,7 @@ export function getRegisteredAgents(): RegisteredAgent[] {
 // ─── Channels available for wiring ──────────────────────────────────────────
 
 export type ChannelKind =
-  | 'web'
-  | 'whatsapp-dm'
-  | 'whatsapp-group'
-  | 'telegram'
-  | 'imessage';
+  'web' | 'whatsapp-dm' | 'whatsapp-group' | 'telegram' | 'imessage';
 
 export interface AvailableChannel {
   jid: string;
@@ -98,6 +95,7 @@ function classifyJid(jid: string): ChannelKind | null {
 
 // Validates a manually-entered channel jid. Accepts the shapes the router
 // knows how to route: tg:<id>, imsg:<id>, web:<folder>, email:<folder>,
+// the agent channel's <name>:<folder>,
 // <id>@g.us, <id>@s.whatsapp.net. Returns the trimmed jid or null when
 // malformed.
 export function normalizeChannelJid(raw: string): string | null {
@@ -107,6 +105,8 @@ export function normalizeChannelJid(raw: string): string | null {
   if (/^imsg:.+$/.test(jid)) return jid;
   if (/^web:[A-Za-z0-9._-]+$/.test(jid)) return jid;
   if (/^email:[A-Za-z0-9._-]+$/.test(jid)) return jid;
+  const agentCh = parseAgentChannelJid(jid);
+  if (agentCh && !agentCh.threadId && isValidId(agentCh.folder)) return jid;
   if (/^\d+@g\.us$/.test(jid)) return jid;
   if (/^\d+@s\.whatsapp\.net$/.test(jid)) return jid;
   return null;

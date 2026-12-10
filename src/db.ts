@@ -500,6 +500,10 @@ export function storeMessage(msg: NewMessage, isFromMe = 0): void {
   );
 }
 
+export function hasMessage(id: string): boolean {
+  return !!db.prepare('SELECT 1 FROM messages WHERE id = ?').get(id);
+}
+
 export interface StoredMessage extends NewMessage {
   is_from_me: number;
 }
@@ -876,8 +880,7 @@ export function updateHandlerAfterTrigger(id: string): void {
   const handler = db
     .prepare(`SELECT max_triggers, trigger_count FROM handlers WHERE id = ?`)
     .get(id) as
-    | { max_triggers: number | null; trigger_count: number }
-    | undefined;
+    { max_triggers: number | null; trigger_count: number } | undefined;
   if (
     handler &&
     handler.max_triggers !== null &&

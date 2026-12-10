@@ -8,6 +8,7 @@
 | Non-main agents  | Untrusted    | Other participants may be malicious          |
 | Agent execution  | Host process | Runs directly on host, has filesystem access |
 | Inbound messages | User input   | Potential prompt injection                   |
+| Agent channel    | Untrusted    | Another AI agent, not the owner              |
 
 ## Security Boundaries
 
@@ -38,7 +39,33 @@ Outbound messages and handler operations are verified against the source agent's
 | `context_write` on own `IDENTITY.md`              | Yes        | Yes            |
 | `context_write` on shared or another folder's row | Yes        | No             |
 
-### 3. Credential Handling
+### 3. Agent Channel
+
+A second AI agent (the caller) can converse with a bound folder over HTTP. The
+channel's name is the `AGENT_CHANNEL` constant in `src/channels/agent-channel.ts`;
+jids, routes (`/api/<name>/chat*`), the registry token and the CLI command derive
+from it.
+
+- **Off by default.** The channel starts only when a token exists. `bearclaw
+<name> token` prints a new random token once and stores only its SHA-256 hash
+  in the internal row `bearclaw.<name>.token_hash`; `revoke` deletes it.
+- **Own capability, nothing more.** The routes skip the owner cookie gate and
+  check `Authorization: Bearer <token>` against the hash in constant time. The
+  token opens these routes only; the owner cookie does not open them.
+- **Opt-in per folder.** A folder is reachable only when its channels map binds
+  the bare channel name (wire jid `<name>:<folder>`). Binding `main` gives the
+  caller the main agent's privileges and shared memory; a dedicated folder keeps
+  it isolated.
+- **Not the owner.** Inbound turns carry the fixed sender name `External agent`.
+  The caller's text never runs slash commands, never answers workflow questions,
+  and is never shown pending workflow waits.
+- **Bounded.** Each thread accepts at most `<NAME>_TURNS_PER_HOUR` inbound turns
+  per rolling hour (default 30); further posts get `429` with `retry-after`.
+  Text that starts with this agent's own name prefix is refused.
+- The HTTP server still binds `127.0.0.1`; exposing these routes beyond the host
+  is a deployment step outside the repo.
+
+### 4. Credential Handling
 
 **Where secrets live.** Every credential is a row in the config database at
 `~/.bearclaw/bearclaw.db`, created mode 0600. Rows flagged `secret` (any key

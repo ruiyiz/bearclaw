@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 
+import { AGENT_CHANNEL } from './channels/agent-channel.js';
 import { bootstrap } from './store/bootstrap.js';
 
 const USAGE = `bearclaw <command> [options]
@@ -50,6 +51,11 @@ Commands:
                                 Write one definition to a file, or stdout
   workflows import <file> [--replace]
                                 Add a definition from a file
+
+  ${AGENT_CHANNEL} token                    Create or rotate the agent channel's bearer
+                                token. Prints it once; only its hash is kept.
+  ${AGENT_CHANNEL} revoke                   Delete the token; the channel's routes refuse
+  ${AGENT_CHANNEL} status                   Show whether a token is set
 
   whatsapp-auth                 Pair WhatsApp by QR code
 
@@ -288,6 +294,45 @@ async function cmdConfig(argv: string[]): Promise<number> {
   }
 }
 
+async function cmdAgentChannel(argv: string[]): Promise<number> {
+  const [action] = argv;
+  bootstrap();
+  const { randomBytes } = await import('node:crypto');
+  const { AGENT_CHANNEL_TOKEN_KEY, hashAgentChannelToken } =
+    await import('./channels/agent-channel.js');
+  const settings = await import('./store/settings.js');
+  switch (action) {
+    case 'token': {
+      const token = randomBytes(32).toString('base64url');
+      settings.setSetting(
+        AGENT_CHANNEL_TOKEN_KEY,
+        hashAgentChannelToken(token),
+        { secret: true },
+      );
+      console.log(token);
+      console.error(
+        'Shown once; only its hash is stored. Restart BearClaw if the channel was not running.',
+      );
+      return 0;
+    }
+    case 'revoke':
+      if (!settings.deleteSetting(AGENT_CHANNEL_TOKEN_KEY))
+        return fail('no token is set');
+      console.log('token revoked');
+      return 0;
+    case 'status':
+    case undefined:
+      console.log(
+        settings.getSetting(AGENT_CHANNEL_TOKEN_KEY)
+          ? 'token set'
+          : 'no token set',
+      );
+      return 0;
+    default:
+      return fail(`${AGENT_CHANNEL} token|revoke|status`);
+  }
+}
+
 async function cmdConfigMcp(argv: string[]): Promise<number> {
   const [action, name, body] = argv;
   const mcp = await import('./store/mcp.js');
@@ -489,6 +534,8 @@ async function run(argv: string[]): Promise<number> {
       return cmdConfig(rest);
     case 'workflows':
       return cmdWorkflows(rest);
+    case AGENT_CHANNEL:
+      return cmdAgentChannel(rest);
     case 'whatsapp-auth': {
       bootstrap();
       const { runWhatsappAuth } = await import('./cli/whatsapp-auth.js');
