@@ -12,6 +12,7 @@
 import fs from 'fs';
 import path from 'path';
 
+import { agentChannelJid } from '../channels/agent-channel.js';
 import { TIMEZONE, agentVarDir } from '../config.js';
 import { getDb, getMessagesInRange, type StoredMessage } from '../db.js';
 import { logger } from '../logger.js';
@@ -107,19 +108,25 @@ async function flushFolder(
 ): Promise<void> {
   const { start, end } = localDayBoundsUtc(date);
   const directJids = jidsForFolder(folder, registered);
-  // Web rows live under `web:<folder>:<sessionId>`. Pull them via a LIKE
-  // pattern to avoid enumerating every session id here.
-  const webRows = getDb()
+  // Web rows live under `web:<folder>:<sessionId>` and agent-channel rows
+  // under `<name>:<folder>:<threadId>`. Pull them via a LIKE pattern to avoid
+  // enumerating every thread id here.
+  const threadRows = getDb()
     .prepare(
       `SELECT id, chat_jid, sender, sender_name, content, timestamp, is_from_me
        FROM messages
-       WHERE chat_jid LIKE ?
+       WHERE (chat_jid LIKE ? OR chat_jid LIKE ?)
          AND timestamp >= ? AND timestamp < ?
        ORDER BY timestamp`,
     )
-    .all(`web:${folder}:%`, start, end) as StoredMessage[];
+    .all(
+      `web:${folder}:%`,
+      `${agentChannelJid(folder)}:%`,
+      start,
+      end,
+    ) as StoredMessage[];
   const direct = getMessagesInRange(directJids, start, end);
-  const rows = mergeAndSort([...direct, ...webRows]);
+  const rows = mergeAndSort([...direct, ...threadRows]);
   if (rows.length === 0) return;
 
   const out = formatRows(folder, date, rows);

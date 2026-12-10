@@ -9,6 +9,7 @@
 //
 // Kept dependency-free so the migration script and admin/data can import it.
 
+import { AGENT_CHANNEL, agentChannelJid } from './channels/agent-channel.js';
 import type {
   AgentRegistry,
   RegisteredAgent,
@@ -16,12 +17,13 @@ import type {
   StoredChannel,
 } from './types.js';
 
-// Reconstruct the routing jid for a stored channel key. The web and email
-// channels route by folder, so their stored keys are bare tokens; every other
+// Reconstruct the routing jid for a stored channel key. The web, email and
+// agent channels route by folder, so their stored keys are bare tokens; every other
 // channel key is already its routing jid.
 export function jidForChannelKey(folder: string, channelKey: string): string {
   if (channelKey === 'web') return `web:${folder}`;
   if (channelKey === 'email') return `email:${folder}`;
+  if (channelKey === AGENT_CHANNEL) return agentChannelJid(folder);
   return channelKey;
 }
 

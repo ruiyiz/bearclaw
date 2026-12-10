@@ -40,6 +40,15 @@ import {
   isWebJid,
   sessionIdFromJid as webSessionIdFromJid,
 } from './channels/web.js';
+import {
+  AGENT_CHANNEL,
+  AGENT_CHANNEL_CAP_KEY,
+  AGENT_CHANNEL_JID_PREFIX,
+  AGENT_CHANNEL_TOKEN_KEY,
+  AgentChannel,
+  isAgentChannelJid,
+  parseTurnCap,
+} from './channels/agent-channel.js';
 import { attachOutboundPersistence } from './channels/outbound-persist.js';
 import { startHttpServer } from './server/http.js';
 import { resolveRegistry } from './agent-registry.js';
@@ -51,6 +60,7 @@ import {
   deleteMessageById,
   getMessagesSince,
   getNewMessages,
+  hasMessage,
   initDatabase,
   incrementWebSessionTurnCount,
   setWebSessionSdkId,
@@ -113,6 +123,7 @@ const streamingSessions = new Map<string, StreamingAgentSession>();
 const lastAutoReply: Record<string, string> = {}; // chat_jid → ISO timestamp of last off-hours reply
 
 const channels: Channel[] = [];
+let agentChannel: AgentChannel | null = null;
 
 function loadState(): void {
   const statePath = path.join(DATA_DIR, 'router_state.json');
@@ -194,7 +205,16 @@ function persistRegistry(): void {
 function channelKeyForJid(jid: string): string {
   if (jid.startsWith('web:')) return 'web';
   if (jid.startsWith('email:')) return 'email';
+  if (isAgentChannelJid(jid)) return AGENT_CHANNEL;
   return jid;
+}
+
+function threadRoutedChannel(channelKey: string): boolean {
+  return (
+    channelKey === 'web' ||
+    channelKey === 'email' ||
+    channelKey === AGENT_CHANNEL
+  );
 }
 
 function persistSessions(): void {
@@ -219,7 +239,7 @@ function touchWebSessionForJid(chatJid: string, timestamp: string): void {
 function lookupAgent(chatJid: string): RegisteredAgent | undefined {
   const exact = registeredAgents[chatJid];
   if (exact) return exact;
-  for (const prefix of ['web:', 'email:']) {
+  for (const prefix of ['web:', 'email:', AGENT_CHANNEL_JID_PREFIX]) {
     if (!chatJid.startsWith(prefix)) continue;
     const rest = chatJid.slice(prefix.length);
     const colon = rest.indexOf(':');
@@ -246,10 +266,10 @@ function registerAgent(jid: string, agent: RegisteredAgent): void {
   const channelKey = channelKeyForJid(jid);
 
   const ch: StoredChannel = { added_at: agent.added_at };
-  // Web and email threads never trigger — omit the trigger entirely. Other
-  // channels keep theirs (including the empty string = "respond to everything").
-  if (channelKey !== 'web' && channelKey !== 'email')
-    ch.trigger = agent.trigger ?? '';
+  // Web, email and agent-channel threads never trigger — omit the trigger
+  // entirely. Other channels keep theirs (including the empty string =
+  // "respond to everything").
+  if (!threadRoutedChannel(channelKey)) ch.trigger = agent.trigger ?? '';
   if (agent.requiresTrigger !== undefined)
     ch.requiresTrigger = agent.requiresTrigger;
   if (agent.primary) ch.primary = true;
@@ -372,13 +392,15 @@ async function processMessage(msg: NewMessage): Promise<void> {
     content = content.replace(stripTriggerRe, '');
   }
 
+  // The agent channel's caller is not the owner: it never answers workflow
+  // questions and never runs slash commands; its text goes to the agent as is.
+  const fromAgentChannel = isAgentChannelJid(msg.chat_jid);
+
   // An exact answer to a pending workflow question resolves it here; anything
   // looser falls through to the agent with the open waits in its context.
-  const resolved = await tryResolveFromMessage(
-    msg.chat_jid,
-    agent.folder,
-    content,
-  );
+  const resolved = fromAgentChannel
+    ? null
+    : await tryResolveFromMessage(msg.chat_jid, agent.folder, content);
   if (resolved) {
     const ch = findChannel(channels, msg.chat_jid);
     if (ch)
@@ -389,7 +411,7 @@ async function processMessage(msg: NewMessage): Promise<void> {
   }
 
   const cmdHead = content.split(/\s+/)[0];
-  if (cmdHead.startsWith('/')) {
+  if (!fromAgentChannel && cmdHead.startsWith('/')) {
     const cmd = commandMap.get(cmdHead.slice(1).toLowerCase());
     if (cmd) {
       const args = content.slice(cmdHead.length).trim();
@@ -475,7 +497,9 @@ async function processMessage(msg: NewMessage): Promise<void> {
         .replace(/"/g, '&quot;');
     return `<message sender="${escapeXml(m.sender_name)}" time="${m.timestamp}">${escapeXml(m.content)}</message>`;
   });
-  const pendingWaits = describeOpenWaits(msg.chat_jid, agent.folder);
+  const pendingWaits = fromAgentChannel
+    ? null
+    : describeOpenWaits(msg.chat_jid, agent.folder);
   const prompt = [pendingWaits, `<messages>\n${lines.join('\n')}\n</messages>`]
     .filter(Boolean)
     .join('\n\n');
@@ -738,7 +762,11 @@ function sessionKeyFor(chatJid: string, folder: string): string {
   // resumes its own SDK session.
   // IM/event-handler path: legacy keyed by folder so multi-channel chats
   // continue to share one SDK session per agent identity.
-  return chatJid.startsWith('web:') ? chatJid : folder;
+  // The agent channel follows the web pattern: one session per caller thread,
+  // which also keeps it out of the 01:00 folder-session reset.
+  return chatJid.startsWith('web:') || isAgentChannelJid(chatJid)
+    ? chatJid
+    : folder;
 }
 
 function imJidsForFolder(folder: string): string[] {
@@ -750,7 +778,8 @@ function imJidsForFolder(folder: string): string[] {
       ([jid, a]) =>
         a.folder === folder &&
         !jid.startsWith('web:') &&
-        !jid.startsWith('email:'),
+        !jid.startsWith('email:') &&
+        !isAgentChannelJid(jid),
     )
     .map(([jid]) => jid);
 }
@@ -772,12 +801,7 @@ function getOrCreateStreamingSession(
       resumeSessionId: sessions[sessionKeyFor(chatJid, agent.folder)],
       model: agentModels[agent.folder],
       effort: agentEfforts[agent.folder] as
-        | 'low'
-        | 'medium'
-        | 'high'
-        | 'xhigh'
-        | 'max'
-        | undefined,
+        'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined,
       imJids: imJidsForFolder(agent.folder),
     };
     session =
@@ -915,12 +939,7 @@ async function runBgAgent(
     isMain,
     model: agentModels[agent.folder],
     effort: agentEfforts[agent.folder] as
-      | 'low'
-      | 'medium'
-      | 'high'
-      | 'xhigh'
-      | 'max'
-      | undefined,
+      'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined,
     imJids: imJidsForFolder(agent.folder),
   });
 
@@ -1015,7 +1034,8 @@ function startIpcWatcher(): void {
                   const folderJids = Object.entries(registeredAgents).filter(
                     ([jid, a]) =>
                       a.folder === data.agentFolder &&
-                      !jid.startsWith('email:'),
+                      !jid.startsWith('email:') &&
+                      !isAgentChannelJid(jid),
                   );
                   const primary = folderJids.find(([, a]) => a.primary);
                   targetJids = primary
@@ -1245,7 +1265,7 @@ function dispatchMessage(msg: NewMessage): void {
   //            message landed.
   const session = streamingSessions.get(msg.chat_jid);
   const inFlight = session && !session.isClosed() && session.hasPendingTurns();
-  if (inFlight) {
+  if (inFlight && !isAgentChannelJid(msg.chat_jid)) {
     const trimmed = msg.content.trim();
     if (/^\/cancel\b/.test(trimmed)) {
       logger.info(
@@ -1269,7 +1289,14 @@ function dispatchMessage(msg: NewMessage): void {
   saveState();
   const prev = folderQueues.get(agent.folder) ?? Promise.resolve();
   const next = prev
-    .then(() => processMessage(msg))
+    .then(async () => {
+      agentChannel?.turnStarted(msg.chat_jid, msg.id);
+      try {
+        await processMessage(msg);
+      } finally {
+        agentChannel?.turnEnded(msg.chat_jid, msg.id);
+      }
+    })
     .catch((err) =>
       logger.error({ err, msg: msg.id }, 'Error processing message'),
     );
@@ -1414,8 +1441,31 @@ export async function main(): Promise<void> {
   channels.push(webChannel);
   await webChannel.connect();
 
+  // Agent channel — another AI agent converses over token-gated HTTP. Starts
+  // only once a token exists (`bearclaw peer token`); folders opt in by binding
+  // the bare channel name in their channels map.
+  if (getSetting(AGENT_CHANNEL_TOKEN_KEY)) {
+    agentChannel = new AgentChannel({
+      onMessage: (_chatJid, msg) => {
+        storeMessage(msg);
+        dispatchMessage(msg);
+      },
+      onChatMetadata: (chatJid, ts, name) =>
+        storeChatMetadata(chatJid, ts, name),
+      registeredAgents: () => registeredAgents,
+      onOutbound: (msg) => storeMessage(msg, 1),
+      hasMessage,
+      inboundSince: getMessagesSince,
+      turnCap: () => parseTurnCap(getSetting(AGENT_CHANNEL_CAP_KEY)),
+    });
+    channels.push(agentChannel);
+    await agentChannel.connect();
+    logger.info({ channel: AGENT_CHANNEL }, 'Agent channel ready');
+  }
+
   startHttpServer({
     webChannel,
+    agentChannel,
     registeredAgents: () => registeredAgents,
     registerWebAgent: (folder: string) => {
       ensureWebAgentRegistered(folder);
@@ -1439,8 +1489,12 @@ export async function main(): Promise<void> {
       const channelKey = channelKeyForJid(jid);
       const ch = entry.channels[channelKey];
       if (ch) {
-        // Web channels never trigger — ignore trigger patches for them.
-        if (typeof patch.trigger === 'string' && channelKey !== 'web')
+        // Thread-routed channels never trigger — ignore trigger patches.
+        if (
+          typeof patch.trigger === 'string' &&
+          channelKey !== 'web' &&
+          channelKey !== AGENT_CHANNEL
+        )
           ch.trigger = patch.trigger;
         if (typeof patch.primary === 'boolean') {
           if (patch.primary) ch.primary = true;
